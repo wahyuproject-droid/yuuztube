@@ -1,0 +1,120 @@
+name: Build YuuZTube APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'app/**'
+      - 'gradle/**'
+      - '*.gradle.kts'
+      - 'gradle.properties'
+      - 'gradlew'
+      - 'YuuZTube-Android-Project.zip'
+      - '.github/workflows/build.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Prepare Android project (ZIP or extracted source)
+        run: |
+          set -euo pipefail
+          if [[ -f gradlew && -f app/build.gradle.kts ]]; then
+            project="$GITHUB_WORKSPACE"
+          elif [[ -f YuuZTube-Android-Project.zip ]]; then
+            mkdir -p "$RUNNER_TEMP/yuuz-source"
+            unzip -q YuuZTube-Android-Project.zip -d "$RUNNER_TEMP/yuuz-source"
+            mapfile -t wrappers < <(find "$RUNNER_TEMP/yuuz-source" -name gradlew -type f)
+            [[ ${#wrappers[@]} == 1 ]] || { echo 'Expected exactly one Gradle project'; exit 1; }
+            project="$(dirname "${wrappers[0]}")"
+          else
+            echo 'Upload YuuZTube-Android-Project.zip or extract the Android project at repository root.'
+            exit 1
+          fi
+          test -f "$project/app/build.gradle.kts"
+          test -f "$project/gradle/wrapper/gradle-wrapper.jar"
+          chmod +x "$project/gradlew"
+          echo "PROJECT_DIR=$project" >> "$GITHUB_ENV"
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install required Android platform and signing tools
+        run: |
+          set -euo pipefail
+          sdkmanager --install 'platform-tools' 'platforms;android-37' 'build-tools;36.0.0'
+          echo "APK_TOOLS=$ANDROID_HOME/build-tools/36.0.0" >> "$GITHUB_ENV"
+
+      - name: Build release APK
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          ./gradlew :app:assembleRelease --no-daemon --no-configuration-cache --stacktrace
+
+      - name: Sign APK and verify package
+        env:
+          YUUZ_KEYSTORE_B64: ${{ secrets.YUUZ_KEYSTORE_B64 }}
+          YUUZ_KEYSTORE_PASSWORD: ${{ secrets.YUUZ_KEYSTORE_PASSWORD }}
+          YUUZ_KEY_ALIAS: ${{ secrets.YUUZ_KEY_ALIAS }}
+          YUUZ_KEY_PASSWORD: ${{ secrets.YUUZ_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/apk-output"
+          mapfile -t apks < <(find "$PROJECT_DIR/app/build/outputs/apk/release" -maxdepth 1 -name '*.apk' -type f)
+          [[ ${#apks[@]} == 1 ]] || { echo 'Expected one universal release APK'; exit 1; }
+          keyfile="$RUNNER_TEMP/yuuztube-signing.jks"
+          trap 'rm -f "$keyfile" "$RUNNER_TEMP/yuuz-aligned.apk"' EXIT
+          if [[ -n "$YUUZ_KEYSTORE_B64" ]]; then
+            : "${YUUZ_KEYSTORE_PASSWORD:?Missing keystore password}"
+            : "${YUUZ_KEY_ALIAS:?Missing key alias}"
+            : "${YUUZ_KEY_PASSWORD:?Missing key password}"
+            printf '%s' "$YUUZ_KEYSTORE_B64" | base64 --decode > "$keyfile"
+          else
+            export YUUZ_KEYSTORE_PASSWORD=android YUUZ_KEY_PASSWORD=android YUUZ_KEY_ALIAS=androiddebugkey
+            keytool -genkeypair -noprompt -keystore "$keyfile" -storetype JKS \
+              -storepass android -keypass android -alias androiddebugkey \
+              -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=YuuZTube Test Build'
+            echo '::warning::Temporary test signing key. Later builds require uninstalling the previous APK unless a persistent signing key is configured.'
+          fi
+          "$APK_TOOLS/zipalign" -f -P 16 4 "${apks[0]}" "$RUNNER_TEMP/yuuz-aligned.apk"
+          output="$GITHUB_WORKSPACE/apk-output/YuuZTube.apk"
+          "$APK_TOOLS/apksigner" sign --ks "$keyfile" --ks-key-alias "$YUUZ_KEY_ALIAS" \
+            --ks-pass env:YUUZ_KEYSTORE_PASSWORD --key-pass env:YUUZ_KEY_PASSWORD \
+            --out "$output" "$RUNNER_TEMP/yuuz-aligned.apk"
+          "$APK_TOOLS/apksigner" verify --verbose --print-certs "$output"
+          "$APK_TOOLS/zipalign" -c -P 16 4 "$output"
+          "$APK_TOOLS/aapt" dump badging "$output" > "$RUNNER_TEMP/yuuz-badging.txt"
+          grep -q "package: name='com.yuuzstudio.yuuztube'" "$RUNNER_TEMP/yuuz-badging.txt"
+          grep -q "application-label:'YuuZTube'" "$RUNNER_TEMP/yuuz-badging.txt"
+          grep -q "launchable-activity:" "$RUNNER_TEMP/yuuz-badging.txt"
+          rm -f "$output.idsig"
+          cd "$GITHUB_WORKSPACE/apk-output"
+          sha256sum YuuZTube.apk > SHA256SUMS.txt
+          echo '### YuuZTube APK built and signature verified' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Download YuuZTube-APK under Artifacts. Device launch and playback are not tested by this build.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload YuuZTube APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: YuuZTube-APK
+          path: apk-output/
+          if-no-files-found: error
+          retention-days: 30
+          
