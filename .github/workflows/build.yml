@@ -53,14 +53,46 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Set up Android SDK (direct installation)
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          export ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          tools="$RUNNER_TEMP/yuuz-sdk-tools"
+          mkdir -p "$tools"
+          curl --fail --location --retry 3 --retry-all-errors \
+            https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip \
+            -o "$tools/tools.zip"
+          echo "4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583  $tools/tools.zip" | sha256sum -c -
+          unzip -q "$tools/tools.zip" -d "$tools"
+          mkdir -p "$sdk/cmdline-tools"
+          mv "$tools/cmdline-tools" "$sdk/cmdline-tools/yuuz-ci"
+          manager="$sdk/cmdline-tools/yuuz-ci/bin/sdkmanager"
+          echo "SDKMANAGER=$manager" >> "$GITHUB_ENV"
+          echo "$(dirname "$manager")" >> "$GITHUB_PATH"
+          "$manager" --sdk_root="$sdk" --version
+          # Avoid treating yes's expected SIGPIPE as a failed license acceptance.
+          set +o pipefail
+          yes | "$manager" --sdk_root="$sdk" --licenses
+          set -o pipefail
 
       - name: Install required Android platform and signing tools
         run: |
           set -euo pipefail
-          sdkmanager --install 'platform-tools' 'platforms;android-37' 'build-tools;36.0.0'
-          echo "APK_TOOLS=$ANDROID_HOME/build-tools/36.0.0" >> "$GITHUB_ENV"
+          sdk="$ANDROID_HOME"
+          if [[ ! -f "$sdk/platforms/android-37/android.jar" && ! -f "$sdk/platforms/android-37.0/android.jar" ]]; then
+            if ! "$SDKMANAGER" --sdk_root="$sdk" --install 'platforms;android-37.0'; then
+              "$SDKMANAGER" --sdk_root="$sdk" --install 'platforms;android-37'
+            fi
+          fi
+          if [[ ! -e "$sdk/platforms/android-37" && -f "$sdk/platforms/android-37.0/android.jar" ]]; then
+            ln -s android-37.0 "$sdk/platforms/android-37"
+          fi
+          test -f "$sdk/platforms/android-37/android.jar"
+          "$SDKMANAGER" --sdk_root="$sdk" --install 'platform-tools' 'build-tools;36.0.0'
+          echo "APK_TOOLS=$sdk/build-tools/36.0.0" >> "$GITHUB_ENV"
 
       - name: Build release APK
         run: |
