@@ -12,6 +12,7 @@ on:
       - 'gradlew'
       - 'YuuZTube-Android-Project.zip'
       - '.github/workflows/build.yml'
+      - '.github/scripts/add-shorts.py'
 
 permissions:
   contents: read
@@ -46,6 +47,9 @@ jobs:
           test -f "$project/gradle/wrapper/gradle-wrapper.jar"
           chmod +x "$project/gradlew"
           echo "PROJECT_DIR=$project" >> "$GITHUB_ENV"
+
+      - name: Apply YuuZTube Shorts overlay
+        run: python3 "$GITHUB_WORKSPACE/.github/scripts/add-shorts.py" "$PROJECT_DIR"
 
       - name: Set up Java 21
         uses: actions/setup-java@v4
