@@ -31,7 +31,7 @@ edit(src / "ui/navigation/NavGraph.kt", [
 ])
 resources = root / "app/src/main/res/values/strings.xml"
 edit(resources, [('</resources>', '    <string name="tab_shorts">Shorts</string>\n</resources>')])
-edit(root / "app/build.gradle.kts", [('versionCode = 19', 'versionCode = 21'), ('versionName = "1.4.4-yuuz.1"', 'versionName = "1.4.4-yuuz.3"')])
+edit(root / "app/build.gradle.kts", [('versionCode = 19', 'versionCode = 22'), ('versionName = "1.4.4-yuuz.1"', 'versionName = "1.4.4-yuuz.4"')])
 edit(src / "domain/model/StreamBundle.kt", [
     ('val extractedAt: Long = System.currentTimeMillis()', 'val extractedAt: Long = System.currentTimeMillis(),\n    val ageLimit: Int = -1'),
 ])
@@ -178,6 +178,7 @@ fun ShortsScreen(viewModel: ShortsViewModel) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var topic by rememberSaveable { mutableStateOf("") }
     var showSearch by rememberSaveable { mutableStateOf(false) }
+    var autoplay by rememberSaveable { mutableStateOf(true) }
     Box(Modifier.fillMaxSize().background(Color.Black)
         .statusBarsPadding().navigationBarsPadding().padding(bottom = 52.dp)) {
         when {
@@ -192,10 +193,10 @@ fun ShortsScreen(viewModel: ShortsViewModel) {
             else -> key(state.videos) {
                 val pager = rememberPagerState(pageCount = { state.videos.size })
                 var playingId by remember { mutableStateOf<String?>(null) }
-                LaunchedEffect(pager.currentPage, pager.isScrollInProgress) {
-                    if (pager.isScrollInProgress || playingId != state.videos.getOrNull(pager.currentPage)?.id) {
-                        playingId = null
-                    }
+                LaunchedEffect(pager.currentPage, pager.isScrollInProgress, autoplay, showSearch) {
+                    playingId = if (!pager.isScrollInProgress && autoplay && !showSearch) {
+                        state.videos.getOrNull(pager.currentPage)?.id
+                    } else null
                 }
                 VerticalPager(
                     state = pager,
@@ -204,7 +205,7 @@ fun ShortsScreen(viewModel: ShortsViewModel) {
                     beyondViewportPageCount = 0
                 ) { page ->
                     val video = state.videos[page]
-                    val active = page == pager.currentPage && !pager.isScrollInProgress
+                    val active = page == pager.currentPage && !pager.isScrollInProgress && !showSearch
                     ShortPage(
                         video = video,
                         position = page + 1,
@@ -223,9 +224,15 @@ fun ShortsScreen(viewModel: ShortsViewModel) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Shorts", style = MaterialTheme.typography.headlineSmall, color = Color.White)
-                IconButton(onClick = { showSearch = !showSearch }) {
-                    Icon(if (showSearch) Icons.Default.Close else Icons.Default.Search,
-                        contentDescription = "Search Shorts", tint = Color.White)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { autoplay = !autoplay }) {
+                        Text(if (autoplay) "Auto: On" else "Auto: Off", color = Color.White,
+                            style = MaterialTheme.typography.labelMedium)
+                    }
+                    IconButton(onClick = { showSearch = !showSearch }) {
+                        Icon(if (showSearch) Icons.Default.Close else Icons.Default.Search,
+                            contentDescription = "Search Shorts", tint = Color.White)
+                    }
                 }
             }
             if (showSearch) {
@@ -366,7 +373,7 @@ private fun InlineShortPlayer(video: VideoItem, viewModel: ShortsViewModel, onSt
                 player.setMediaSource(source)
             }
             player.prepare()
-            // Playback is started by the user's explicit tap only.
+            // Start the selected page only. No automatic page advance or looping.
             player.playWhenReady = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
         } catch (e: TimeoutCancellationException) {
             error = "Connection timed out."
@@ -414,4 +421,4 @@ private fun InlineShortPlayer(video: VideoItem, viewModel: ShortsViewModel, onSt
     }
 }
 ''', encoding="utf-8")
-print("YuuZTube vertical Shorts patch applied successfully.")
+print("YuuZTube swipe autoplay Shorts patch applied successfully.")
