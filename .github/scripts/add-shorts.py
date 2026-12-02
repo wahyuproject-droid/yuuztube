@@ -31,7 +31,7 @@ edit(src / "ui/navigation/NavGraph.kt", [
 ])
 resources = root / "app/src/main/res/values/strings.xml"
 edit(resources, [('</resources>', '    <string name="tab_shorts">Shorts</string>\n</resources>')])
-edit(root / "app/build.gradle.kts", [('versionCode = 19', 'versionCode = 24'), ('versionName = "1.4.4-yuuz.1"', 'versionName = "1.4.4-yuuz.6"')])
+edit(root / "app/build.gradle.kts", [('versionCode = 19', 'versionCode = 25'), ('versionName = "1.4.4-yuuz.1"', 'versionName = "1.4.4-yuuz.7"')])
 edit(src / "domain/model/StreamBundle.kt", [
     ('val extractedAt: Long = System.currentTimeMillis()', 'val extractedAt: Long = System.currentTimeMillis(),\n    val ageLimit: Int = -1'),
 ])
@@ -74,6 +74,9 @@ import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -368,6 +371,11 @@ private fun ShortPage(
     viewModel: ShortsViewModel, onPlay: () -> Unit, onStop: () -> Unit,
     loadMore: (() -> Unit)?, loadingMore: Boolean, moreMessage: String?
 ) {
+    if (video.isLive) {
+        LiveWatchPage(video, active, viewModel, onPlay, onStop,
+            position, total, loadMore, loadingMore, moreMessage)
+        return
+    }
     val context = LocalContext.current
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         if (active) {
@@ -433,6 +441,118 @@ private fun ShortPage(
                 Icon(Icons.Default.Share, contentDescription = "Share video", tint = Color.White)
             }
             Text("Share", color = Color.White, style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+@Composable
+private fun LiveWatchPage(
+    video: VideoItem, active: Boolean, viewModel: ShortsViewModel,
+    onPlay: () -> Unit, onStop: () -> Unit, position: Int, total: Int,
+    loadMore: (() -> Unit)?, loadingMore: Boolean, moreMessage: String?
+) {
+    val uriHandler = LocalUriHandler.current
+    var chatVisible by rememberSaveable(video.id) { mutableStateOf(true) }
+    var expanded by rememberSaveable(video.id) { mutableStateOf(false) }
+    var openError by remember(video.id) { mutableStateOf(false) }
+    val panel = Color(0xFF151518)
+    Column(Modifier.fillMaxSize().background(Color.Black).padding(top = 66.dp)) {
+        Box(
+            if (expanded) Modifier.weight(1f).fillMaxWidth()
+            else Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+        ) {
+            if (active) {
+                InlineShortPlayer(video, viewModel, onStop)
+            } else {
+                ThumbnailImage(videoId = video.id, thumbnailUrl = video.thumbnailUrl,
+                    modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                Box(Modifier.fillMaxSize().clickable(onClick = onPlay), contentAlignment = Alignment.Center) {
+                    Surface(color = Color.Black.copy(alpha = .68f), shape = CircleShape) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = "Watch live", tint = Color.White,
+                            modifier = Modifier.padding(14.dp).size(38.dp))
+                    }
+                }
+            }
+            Row(Modifier.align(Alignment.BottomStart).padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Surface(color = Accent, shape = RoundedCornerShape(6.dp)) {
+                    Text("LIVE", color = Color.White, fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp))
+                }
+            }
+            Surface(Modifier.align(Alignment.BottomEnd).padding(8.dp),
+                color = Color.Black.copy(alpha = .68f), shape = RoundedCornerShape(9.dp)) {
+                TextButton(onClick = { expanded = !expanded }) {
+                    Text(if (expanded) "Kecilkan" else "Perbesar", color = Color.White)
+                }
+            }
+        }
+        if (!expanded) {
+            Box(Modifier.fillMaxWidth().height(2.dp).background(Accent))
+            if (chatVisible) {
+                Column(Modifier.weight(1f).fillMaxWidth().background(panel, RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))) {
+                    Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 9.dp)
+                        .size(40.dp, 4.dp).clip(CircleShape).background(Color(0xFF55555B)))
+                    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Live chat", color = Color.White, fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.titleLarge)
+                            Text("Siaran langsung · " + video.uploaderName, color = Color(0xFFA6A6AE),
+                                style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        IconButton(onClick = { chatVisible = false }) {
+                            Icon(Icons.Default.Close, contentDescription = "Tutup live chat", tint = Color.White)
+                        }
+                    }
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF323237)))
+                    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
+                        verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("Chat resmi YouTube", fontWeight = FontWeight.SemiBold, color = Color.White,
+                            style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.height(10.dp))
+                        Text("Chat langsung belum terhubung ke YuuZTube. Buka siaran di YouTube untuk melihat chat asli jika tersedia.",
+                            color = Color(0xFFB5B5BC), textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            style = MaterialTheme.typography.bodyMedium)
+                        Spacer(Modifier.height(14.dp))
+                        Button(onClick = {
+                            if (video.id.matches(Regex("[A-Za-z0-9_-]{11}"))) {
+                                onStop()
+                                try {
+                                    uriHandler.openUri("https://www.youtube.com/watch?v=" + video.id)
+                                } catch (e: Exception) { openError = true }
+                            } else openError = true
+                        }, colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Color.White)) {
+                            Text("Buka YouTube")
+                        }
+                        if (openError) Text("Tidak dapat membuka siaran.", color = Color.White)
+                    }
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF323237)))
+                    Text("Ketersediaan dan aturan chat mengikuti YouTube.",
+                        color = Color(0xFFA6A6AE), modifier = Modifier.padding(12.dp),
+                        style = MaterialTheme.typography.labelSmall)
+                }
+            } else {
+                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
+                    Text(video.title, color = Color.White, style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(8.dp))
+                    Text(video.uploaderName, color = Color(0xFFB5B5BC), style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedButton(onClick = { chatVisible = true }) { Text("Live chat", color = Color.White) }
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("$position / $total", color = Color(0xFFA6A6AE), modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelSmall)
+                if (loadingMore) CircularProgressIndicator(Modifier.size(20.dp), color = Accent)
+                else if (loadMore != null) TextButton(onClick = loadMore) { Text("Muat lainnya", color = Color.White) }
+            }
+            if (moreMessage != null) Text(moreMessage, color = Color(0xFFB5B5BC),
+                modifier = Modifier.padding(horizontal = 14.dp), style = MaterialTheme.typography.labelSmall)
         }
     }
 }
@@ -565,4 +685,4 @@ private fun InlineShortPlayer(video: VideoItem, viewModel: ShortsViewModel, onSt
     }
 }
 ''', encoding="utf-8")
-print("YuuZTube Shorts and Live UI patch applied successfully.")
+print("YuuZTube landscape Live player and chat panel patch applied successfully.")
