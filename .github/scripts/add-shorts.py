@@ -31,12 +31,18 @@ edit(src / "ui/navigation/NavGraph.kt", [
 ])
 resources = root / "app/src/main/res/values/strings.xml"
 edit(resources, [('</resources>', '    <string name="tab_shorts">Shorts</string>\n</resources>')])
-edit(root / "app/build.gradle.kts", [('versionCode = 19', 'versionCode = 23'), ('versionName = "1.4.4-yuuz.1"', 'versionName = "1.4.4-yuuz.5"')])
+edit(root / "app/build.gradle.kts", [('versionCode = 19', 'versionCode = 24'), ('versionName = "1.4.4-yuuz.1"', 'versionName = "1.4.4-yuuz.6"')])
 edit(src / "domain/model/StreamBundle.kt", [
     ('val extractedAt: Long = System.currentTimeMillis()', 'val extractedAt: Long = System.currentTimeMillis(),\n    val ageLimit: Int = -1'),
 ])
 edit(src / "data/repository/VideoRepositoryImpl.kt", [
     ('subtitles = subtitlesDeferred.await()', 'subtitles = subtitlesDeferred.await(),\n                        ageLimit = streamInfo.ageLimit'),
+])
+edit(src / "domain/model/VideoItem.kt", [
+    ('val isShort: Boolean = false', 'val isShort: Boolean = false,\n    val isLive: Boolean = false'),
+])
+edit(src / "data/repository/SearchRepositoryImpl.kt", [
+    ('            isShort = isShort', '            isShort = isShort,\n            isLive = item.streamType == org.schabi.newpipe.extractor.stream.StreamType.LIVE_STREAM'),
 ])
 shorts = src / "ui/screens/shorts/ShortsScreen.kt"
 shorts.parent.mkdir(parents=True, exist_ok=True)
@@ -50,6 +56,11 @@ package com.arslandaim.playtube.ui.screens.shorts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -113,13 +124,16 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 
+private val Accent = Color(0xFFFF416C)
+
 data class ShortsState(
     val loading: Boolean = false,
     val loadingMore: Boolean = false,
     val videos: List<VideoItem> = emptyList(),
     val message: String? = null,
     val hasMore: Boolean = false,
-    val generation: Int = 0
+    val generation: Int = 0,
+    val live: Boolean = false
 )
 
 @HiltViewModel
@@ -144,7 +158,7 @@ class ShortsViewModel @Inject constructor(
     private data class Batch(val videos: List<VideoItem>, val next: Page?)
 
     private suspend fun collectBatch(
-        query: String, initial: PaginatedList<SearchItem>, knownIds: Set<String>, blockAi: Boolean
+        query: String, initial: PaginatedList<SearchItem>, knownIds: Set<String>, blockAi: Boolean, live: Boolean
     ): Batch {
         val videos = mutableListOf<VideoItem>()
         val seen = knownIds.toMutableSet()
@@ -154,7 +168,7 @@ class ShortsViewModel @Inject constructor(
             pages++
             for (item in page.items.filterIsInstance<SearchItem.Video>()) {
                 val video = item.video
-                if (video.id.isNotBlank() && VideoUtils.isShort(video) &&
+                if (video.id.isNotBlank() && (if (live) video.isLive else !video.isLive && VideoUtils.isShort(video)) &&
                     (!blockAi || !AiContentDetector.isAiContent(video)) && seen.add(video.id)) {
                     videos.add(video)
                 }
@@ -168,30 +182,30 @@ class ShortsViewModel @Inject constructor(
         }
     }
 
-    fun search(topic: String) {
+    fun search(topic: String, live: Boolean = _state.value.live) {
         request?.cancel()
         val token = ++generation
-        val query = listOf(topic.trim().take(100), "#shorts")
+        val query = listOf(topic.trim().take(100), if (live) "live" else "#shorts")
             .filter { it.isNotBlank() }.joinToString(" ")
         currentQuery = query
         cursor = null
-        _state.value = ShortsState(loading = true, generation = token)
+        _state.value = ShortsState(loading = true, generation = token, live = live)
         request = viewModelScope.launch {
             try {
                 val batch = withTimeout(40000L) {
                     val blockAi = preferences.isBlockAiContentEnabled.first()
-                    collectBatch(query, repository.search(query), emptySet(), blockAi)
+                    collectBatch(query, repository.search(query), emptySet(), blockAi, live)
                 }
                 if (generation != token) return@launch
                 cursor = batch.next
                 _state.value = ShortsState(videos = batch.videos, hasMore = batch.next != null,
-                    generation = token, message = if (batch.videos.isEmpty()) "No Shorts in this batch." else null)
+                    generation = token, live = live, message = if (batch.videos.isEmpty()) "No matching videos in this batch." else null)
             } catch (e: TimeoutCancellationException) {
-                if (generation == token) _state.value = ShortsState(generation = token, message = "Connection timed out. Try again.")
+                if (generation == token) _state.value = ShortsState(generation = token, live = live, message = "Connection timed out. Try again.")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (generation == token) _state.value = ShortsState(generation = token, message = "Could not load Shorts. Check your connection.")
+                if (generation == token) _state.value = ShortsState(generation = token, live = live, message = "Could not load videos. Check your connection.")
             }
         }
     }
@@ -208,7 +222,7 @@ class ShortsViewModel @Inject constructor(
                 val batch = withTimeout(40000L) {
                     val blockAi = preferences.isBlockAiContentEnabled.first()
                     collectBatch(query, repository.fetchNextPage(query, SearchSort.RELEVANCE, page = next),
-                        old.videos.map { it.id }.toSet(), blockAi)
+                        old.videos.map { it.id }.toSet(), blockAi, old.live)
                 }
                 if (generation != token) return@launch
                 cursor = if (batch.next == next && batch.videos.isEmpty()) null else batch.next
@@ -242,11 +256,11 @@ fun ShortsScreen(viewModel: ShortsViewModel) {
                 Modifier.align(Alignment.Center).padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text(state.message ?: "No Shorts found.", color = Color.White)
+                Text(state.message ?: if (state.live) "No live broadcasts found." else "No Shorts found.", color = Color.White)
                 if (state.loadingMore) {
                     CircularProgressIndicator(color = Color.White)
                 } else if (state.hasMore) {
-                    TextButton(onClick = { viewModel.loadMore() }) { Text("Load more Shorts", color = Color.White) }
+                    TextButton(onClick = { viewModel.loadMore() }) { Text(if (state.live) "Load more live" else "Load more Shorts", color = Color.White) }
                 }
                 TextButton(onClick = { viewModel.search(topic) }, enabled = !state.loadingMore) {
                     Text("Try again", color = Color.White)
@@ -256,7 +270,7 @@ fun ShortsScreen(viewModel: ShortsViewModel) {
                 val pager = rememberPagerState(pageCount = { state.videos.size })
                 var playingId by remember { mutableStateOf<String?>(null) }
                 LaunchedEffect(pager.currentPage, pager.isScrollInProgress, autoplay, showSearch) {
-                    playingId = if (!pager.isScrollInProgress && autoplay && !showSearch) {
+                    playingId = if (!pager.isScrollInProgress && autoplay && !showSearch && !state.live) {
                         state.videos.getOrNull(pager.currentPage)?.id
                     } else null
                 }
@@ -290,15 +304,28 @@ fun ShortsScreen(viewModel: ShortsViewModel) {
             .padding(horizontal = 16.dp, vertical = 8.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Shorts", style = MaterialTheme.typography.headlineSmall, color = Color.White)
+                Row(
+                    Modifier.clip(RoundedCornerShape(30.dp))
+                        .background(Color.Black.copy(alpha = .65f))
+                        .border(1.dp, Color.White.copy(alpha = .16f), RoundedCornerShape(30.dp))
+                        .padding(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FeedTab("Shorts", !state.live) {
+                        if (state.live) { topic = ""; showSearch = false; viewModel.search("", live = false) }
+                    }
+                    FeedTab("Live", state.live) {
+                        if (!state.live) { topic = ""; showSearch = false; viewModel.search("", live = true) }
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { autoplay = !autoplay }) {
+                    if (!state.live) TextButton(onClick = { autoplay = !autoplay }) {
                         Text(if (autoplay) "Auto: On" else "Auto: Off", color = Color.White,
                             style = MaterialTheme.typography.labelMedium)
                     }
                     IconButton(onClick = { showSearch = !showSearch }) {
                         Icon(if (showSearch) Icons.Default.Close else Icons.Default.Search,
-                            contentDescription = "Search Shorts", tint = Color.White)
+                            contentDescription = if (state.live) "Search Live" else "Search Shorts", tint = Color.White)
                     }
                 }
             }
@@ -306,7 +333,7 @@ fun ShortsScreen(viewModel: ShortsViewModel) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = topic, onValueChange = { topic = it.take(100) },
-                        label = { Text("Search Shorts", color = Color.White) }, singleLine = true,
+                        label = { Text(if (state.live) "Search Live" else "Search Shorts", color = Color.White) }, singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White,
                             unfocusedTextColor = Color.White, unfocusedBorderColor = Color.Gray),
                         modifier = Modifier.weight(1f))
@@ -315,6 +342,22 @@ fun ShortsScreen(viewModel: ShortsViewModel) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun FeedTab(label: String, selected: Boolean, onClick: () -> Unit) {
+    val bg by animateColorAsState(if (selected) Color.White else Color.Transparent,
+        animationSpec = tween(180), label = "feedTab")
+    val fg by animateColorAsState(if (selected) Color.Black else Color.White,
+        animationSpec = tween(180), label = "feedTabText")
+    Row(Modifier.clip(RoundedCornerShape(25.dp)).background(bg)
+        .clickable(onClick = onClick).padding(horizontal = 13.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        if (label == "Live") Box(Modifier.size(7.dp).clip(CircleShape).background(Accent))
+        Text(label, color = fg, style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
     }
 }
 
@@ -334,7 +377,7 @@ private fun ShortPage(
                 contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
             Box(Modifier.fillMaxSize().clickable(onClick = onPlay), contentAlignment = Alignment.Center) {
                 Surface(color = Color.Black.copy(alpha = .65f), shape = RoundedCornerShape(48.dp)) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = "Play Short",
+                    Icon(Icons.Default.PlayArrow, contentDescription = if (video.isLive) "Watch live" else "Play Short",
                         tint = Color.White, modifier = Modifier.padding(16.dp).size(40.dp))
                 }
             }
@@ -342,8 +385,24 @@ private fun ShortPage(
         Column(Modifier.align(Alignment.BottomStart).fillMaxWidth()
             .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .9f))))
             .padding(start = 16.dp, end = 74.dp, top = 34.dp, bottom = 20.dp)) {
-            Text(video.uploaderName, color = Color.White,
-                style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (video.isLive) {
+                Surface(color = Accent, shape = RoundedCornerShape(7.dp)) {
+                    Text("LIVE", color = Color.White, fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp))
+                }
+                Spacer(Modifier.height(7.dp))
+            }
+            Row(verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                Box(Modifier.size(32.dp).clip(CircleShape).background(Color.White.copy(alpha = .16f)),
+                    contentAlignment = Alignment.Center) {
+                    Text(video.uploaderName.take(1).uppercase(), fontWeight = FontWeight.Bold,
+                        color = Color.White)
+                }
+                Text(video.uploaderName, color = Color.White, fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
             Spacer(Modifier.height(5.dp))
             Text(video.title, color = Color.White, maxLines = 3,
                 overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
@@ -357,7 +416,7 @@ private fun ShortPage(
                     CircularProgressIndicator(Modifier.padding(top = 8.dp).size(24.dp), color = Color.White)
                 } else {
                     Button(onClick = loadMore, modifier = Modifier.padding(top = 8.dp)) {
-                        Text("Load more Shorts")
+                        Text(if (video.isLive) "Load more live" else "Load more Shorts")
                     }
                 }
             }
@@ -367,11 +426,11 @@ private fun ShortPage(
             IconButton(onClick = {
                 val intent = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
-                    putExtra(Intent.EXTRA_TEXT, "https://www.youtube.com/shorts/" + video.id)
+                    putExtra(Intent.EXTRA_TEXT, (if (video.isLive) "https://www.youtube.com/watch?v=" else "https://www.youtube.com/shorts/") + video.id)
                 }
-                context.startActivity(Intent.createChooser(intent, "Share Short"))
+                context.startActivity(Intent.createChooser(intent, "Share video"))
             }) {
-                Icon(Icons.Default.Share, contentDescription = "Share Short", tint = Color.White)
+                Icon(Icons.Default.Share, contentDescription = "Share video", tint = Color.White)
             }
             Text("Share", color = Color.White, style = MaterialTheme.typography.labelSmall)
         }
@@ -405,7 +464,7 @@ private fun InlineShortPlayer(video: VideoItem, viewModel: ShortsViewModel, onSt
             override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
             override fun onPlayerError(exception: PlaybackException) {
                 loading = false
-                error = "Unable to play this Short."
+                error = "Unable to play this video."
             }
         }
         val observer = LifecycleEventObserver { _, event ->
@@ -424,15 +483,16 @@ private fun InlineShortPlayer(video: VideoItem, viewModel: ShortsViewModel, onSt
             val bundle = viewModel.resolve(video)
             if (bundle.ageLimit != 0) {
                 loading = false
-                error = "This Short is restricted or its age rating is unavailable."
+                error = "This video is restricted or its age rating is unavailable."
                 return@LaunchedEffect
             }
-            if (bundle.isLive || bundle.isUpcoming) {
+            if (bundle.isUpcoming || bundle.isLive != video.isLive) {
                 loading = false
-                error = "This video is not a playable Short."
+                error = "This broadcast or video is no longer available."
                 return@LaunchedEffect
             }
             val stream = bundle.videoStreams.filter { it.url.startsWith("https://") }
+                .filter { !video.isLive || it.format.lowercase() in listOf("m3u8", "mpd") }
                 .minByOrNull { kotlin.math.abs((it.quality.substringBefore("p").filter(Char::isDigit).toIntOrNull() ?: 480) - 480) }
                 ?: error("No available video stream")
             val factory = DefaultMediaSourceFactory(context)
@@ -443,7 +503,7 @@ private fun InlineShortPlayer(video: VideoItem, viewModel: ShortsViewModel, onSt
                 }
             }.build()
             val source = factory.createMediaSource(item)
-            if (stream.isAdaptive) {
+            if (stream.isAdaptive && !video.isLive) {
                 val audio = bundle.bestAudioStreamUrl?.takeIf { it.startsWith("https://") }
                     ?: bundle.audioStreams.firstOrNull { it.url.startsWith("https://") }?.url
                     ?: error("No available audio stream")
@@ -460,7 +520,7 @@ private fun InlineShortPlayer(video: VideoItem, viewModel: ShortsViewModel, onSt
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            error = "Unable to load this Short."
+            error = "Unable to load this video."
             loading = false
         }
     }
@@ -468,7 +528,7 @@ private fun InlineShortPlayer(video: VideoItem, viewModel: ShortsViewModel, onSt
         VideoPlayerView(player, modifier = Modifier.fillMaxSize())
         Box(Modifier.fillMaxSize().clickable {
             if (ready && error == null) {
-                if (ended) { player.seekTo(0); player.play() }
+                if (ended) { if (video.isLive) player.seekToDefaultPosition() else player.seekTo(0); player.play() }
                 else if (player.isPlaying) player.pause() else player.play()
             }
         }, contentAlignment = Alignment.Center) {
@@ -478,7 +538,12 @@ private fun InlineShortPlayer(video: VideoItem, viewModel: ShortsViewModel, onSt
                     Text(error ?: "", color = Color.White)
                     TextButton(onClick = onStop) { Text("Back to preview", color = Color.White) }
                 }
-                loading || !ready -> CircularProgressIndicator(color = Color.White)
+                loading || !ready -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(color = Accent, modifier = Modifier.size(34.dp))
+                    Spacer(Modifier.height(12.dp))
+                    Text(if (video.isLive) "Connecting to live…" else "Loading video…", color = Color.White,
+                        style = MaterialTheme.typography.labelMedium)
+                }
                 !playing || ended -> Icon(Icons.Default.PlayArrow, contentDescription = "Play",
                     tint = Color.White, modifier = Modifier.size(64.dp))
             }
@@ -487,7 +552,7 @@ private fun InlineShortPlayer(video: VideoItem, viewModel: ShortsViewModel, onSt
             Row(Modifier.align(Alignment.CenterEnd).padding(end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = {
-                    if (ended) { player.seekTo(0); player.play() }
+                    if (ended) { if (video.isLive) player.seekToDefaultPosition() else player.seekTo(0); player.play() }
                     else if (player.isPlaying) player.pause() else player.play()
                 }) { Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
                     contentDescription = "Play or pause", tint = Color.White) }
@@ -500,4 +565,4 @@ private fun InlineShortPlayer(video: VideoItem, viewModel: ShortsViewModel, onSt
     }
 }
 ''', encoding="utf-8")
-print("YuuZTube Shorts pagination patch applied successfully.")
+print("YuuZTube Shorts and Live UI patch applied successfully.")
