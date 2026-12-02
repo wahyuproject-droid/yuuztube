@@ -31,7 +31,7 @@ edit(src / "ui/navigation/NavGraph.kt", [
 ])
 resources = root / "app/src/main/res/values/strings.xml"
 edit(resources, [('</resources>', '    <string name="tab_shorts">Shorts</string>\n</resources>')])
-edit(root / "app/build.gradle.kts", [('versionCode = 19', 'versionCode = 22'), ('versionName = "1.4.4-yuuz.1"', 'versionName = "1.4.4-yuuz.4"')])
+edit(root / "app/build.gradle.kts", [('versionCode = 19', 'versionCode = 23'), ('versionName = "1.4.4-yuuz.1"', 'versionName = "1.4.4-yuuz.5"')])
 edit(src / "domain/model/StreamBundle.kt", [
     ('val extractedAt: Long = System.currentTimeMillis()', 'val extractedAt: Long = System.currentTimeMillis(),\n    val ageLimit: Int = -1'),
 ])
@@ -93,6 +93,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.arslandaim.playtube.data.local.PreferencesManager
+import org.schabi.newpipe.extractor.Page
+import com.arslandaim.playtube.domain.model.PaginatedList
 import com.arslandaim.playtube.domain.model.SearchItem
 import com.arslandaim.playtube.domain.model.SearchSort
 import com.arslandaim.playtube.domain.model.VideoItem
@@ -113,8 +115,11 @@ import kotlinx.coroutines.withTimeout
 
 data class ShortsState(
     val loading: Boolean = false,
+    val loadingMore: Boolean = false,
     val videos: List<VideoItem> = emptyList(),
-    val message: String? = null
+    val message: String? = null,
+    val hasMore: Boolean = false,
+    val generation: Int = 0
 )
 
 @HiltViewModel
@@ -126,6 +131,9 @@ class ShortsViewModel @Inject constructor(
     private val _state = MutableStateFlow(ShortsState())
     val state = _state.asStateFlow()
     private var request: Job? = null
+    private var cursor: Page? = null
+    private var currentQuery = "#shorts"
+    private var generation = 0
 
     init { search("") }
 
@@ -133,39 +141,86 @@ class ShortsViewModel @Inject constructor(
         videoRepository.getStreamBundle(video.id)
     }
 
+    private data class Batch(val videos: List<VideoItem>, val next: Page?)
+
+    private suspend fun collectBatch(
+        query: String, initial: PaginatedList<SearchItem>, knownIds: Set<String>, blockAi: Boolean
+    ): Batch {
+        val videos = mutableListOf<VideoItem>()
+        val seen = knownIds.toMutableSet()
+        var page = initial
+        var pages = 0
+        while (true) {
+            pages++
+            for (item in page.items.filterIsInstance<SearchItem.Video>()) {
+                val video = item.video
+                if (video.id.isNotBlank() && VideoUtils.isShort(video) &&
+                    (!blockAi || !AiContentDetector.isAiContent(video)) && seen.add(video.id)) {
+                    videos.add(video)
+                }
+            }
+            val next = page.nextPage
+            if (next == null || pages >= 4 || videos.size >= 30) {
+                return Batch(videos, next)
+            }
+            page = repository.fetchNextPage(query, SearchSort.RELEVANCE, page = next)
+            if (page.nextPage == next && page.items.isEmpty()) return Batch(videos, null)
+        }
+    }
+
     fun search(topic: String) {
         request?.cancel()
+        val token = ++generation
         val query = listOf(topic.trim().take(100), "#shorts")
             .filter { it.isNotBlank() }.joinToString(" ")
-        _state.value = ShortsState(loading = true)
+        currentQuery = query
+        cursor = null
+        _state.value = ShortsState(loading = true, generation = token)
         request = viewModelScope.launch {
             try {
-                val videos = withTimeout(25000L) {
+                val batch = withTimeout(40000L) {
                     val blockAi = preferences.isBlockAiContentEnabled.first()
-                    val initial = repository.search(query)
-                    val results = initial.items.toMutableList()
-                    val next = initial.nextPage
-                    if (results.filterIsInstance<SearchItem.Video>()
-                            .count { VideoUtils.isShort(it.video) } < 12 && next != null) {
-                        results.addAll(repository.fetchNextPage(query, SearchSort.RELEVANCE, page = next).items)
-                    }
-                    results.filterIsInstance<SearchItem.Video>()
-                        .map { it.video }
-                        .filter { it.id.isNotBlank() && VideoUtils.isShort(it) }
-                        .filter { !blockAi || !AiContentDetector.isAiContent(it) }
-                        .distinctBy { it.id }
-                        .take(24)
+                    collectBatch(query, repository.search(query), emptySet(), blockAi)
                 }
-                _state.value = ShortsState(
-                    videos = videos,
-                    message = if (videos.isEmpty()) "No Shorts found. Try another search or refresh." else null
-                )
+                if (generation != token) return@launch
+                cursor = batch.next
+                _state.value = ShortsState(videos = batch.videos, hasMore = batch.next != null,
+                    generation = token, message = if (batch.videos.isEmpty()) "No Shorts in this batch." else null)
             } catch (e: TimeoutCancellationException) {
-                _state.value = ShortsState(message = "Connection timed out. Try again.")
+                if (generation == token) _state.value = ShortsState(generation = token, message = "Connection timed out. Try again.")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.value = ShortsState(message = "Could not load Shorts. Check your connection.")
+                if (generation == token) _state.value = ShortsState(generation = token, message = "Could not load Shorts. Check your connection.")
+            }
+        }
+    }
+
+    fun loadMore() {
+        val old = _state.value
+        val next = cursor ?: return
+        if (old.loading || old.loadingMore) return
+        val token = generation
+        val query = currentQuery
+        _state.value = old.copy(loadingMore = true, message = null)
+        request = viewModelScope.launch {
+            try {
+                val batch = withTimeout(40000L) {
+                    val blockAi = preferences.isBlockAiContentEnabled.first()
+                    collectBatch(query, repository.fetchNextPage(query, SearchSort.RELEVANCE, page = next),
+                        old.videos.map { it.id }.toSet(), blockAi)
+                }
+                if (generation != token) return@launch
+                cursor = if (batch.next == next && batch.videos.isEmpty()) null else batch.next
+                _state.value = old.copy(videos = old.videos + batch.videos,
+                    hasMore = cursor != null, loadingMore = false,
+                    message = if (batch.videos.isEmpty()) "No new Shorts in this batch." else null)
+            } catch (e: TimeoutCancellationException) {
+                if (generation == token) _state.value = old.copy(loadingMore = false, message = "Connection timed out. Retry.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (generation == token) _state.value = old.copy(loadingMore = false, message = "Could not load more. Retry.")
             }
         }
     }
@@ -188,9 +243,16 @@ fun ShortsScreen(viewModel: ShortsViewModel) {
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(state.message ?: "No Shorts found.", color = Color.White)
-                TextButton(onClick = { viewModel.search(topic) }) { Text("Try again", color = Color.White) }
+                if (state.loadingMore) {
+                    CircularProgressIndicator(color = Color.White)
+                } else if (state.hasMore) {
+                    TextButton(onClick = { viewModel.loadMore() }) { Text("Load more Shorts", color = Color.White) }
+                }
+                TextButton(onClick = { viewModel.search(topic) }, enabled = !state.loadingMore) {
+                    Text("Try again", color = Color.White)
+                }
             }
-            else -> key(state.videos) {
+            else -> key(state.generation) {
                 val pager = rememberPagerState(pageCount = { state.videos.size })
                 var playingId by remember { mutableStateOf<String?>(null) }
                 LaunchedEffect(pager.currentPage, pager.isScrollInProgress, autoplay, showSearch) {
@@ -213,7 +275,12 @@ fun ShortsScreen(viewModel: ShortsViewModel) {
                         active = active && playingId == video.id,
                         viewModel = viewModel,
                         onPlay = { if (active) playingId = video.id },
-                        onStop = { if (playingId == video.id) playingId = null }
+                        onStop = { if (playingId == video.id) playingId = null },
+                        loadMore = if (page == state.videos.lastIndex && state.hasMore) {
+                            { viewModel.loadMore() }
+                        } else null,
+                        loadingMore = state.loadingMore,
+                        moreMessage = if (page == state.videos.lastIndex) state.message else null
                     )
                 }
             }
@@ -255,7 +322,8 @@ fun ShortsScreen(viewModel: ShortsViewModel) {
 @Composable
 private fun ShortPage(
     video: VideoItem, position: Int, total: Int, active: Boolean,
-    viewModel: ShortsViewModel, onPlay: () -> Unit, onStop: () -> Unit
+    viewModel: ShortsViewModel, onPlay: () -> Unit, onStop: () -> Unit,
+    loadMore: (() -> Unit)?, loadingMore: Boolean, moreMessage: String?
 ) {
     val context = LocalContext.current
     Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -280,8 +348,19 @@ private fun ShortPage(
             Text(video.title, color = Color.White, maxLines = 3,
                 overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
             Spacer(Modifier.height(7.dp))
-            Text("$position / $total  •  " + if (position < total) "Swipe up for next" else "End of results",
+            Text("$position / $total  •  " + if (position < total) "Swipe up for next" else "End of batch",
                 color = Color.White.copy(alpha = .72f), style = MaterialTheme.typography.bodySmall)
+            if (moreMessage != null) Text(moreMessage, color = Color.White,
+                style = MaterialTheme.typography.bodySmall)
+            if (loadMore != null) {
+                if (loadingMore) {
+                    CircularProgressIndicator(Modifier.padding(top = 8.dp).size(24.dp), color = Color.White)
+                } else {
+                    Button(onClick = loadMore, modifier = Modifier.padding(top = 8.dp)) {
+                        Text("Load more Shorts")
+                    }
+                }
+            }
         }
         Column(Modifier.align(Alignment.BottomEnd).padding(end = 10.dp, bottom = 22.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
@@ -421,4 +500,4 @@ private fun InlineShortPlayer(video: VideoItem, viewModel: ShortsViewModel, onSt
     }
 }
 ''', encoding="utf-8")
-print("YuuZTube swipe autoplay Shorts patch applied successfully.")
+print("YuuZTube Shorts pagination patch applied successfully.")
