@@ -31,7 +31,7 @@ edit(src / "ui/navigation/NavGraph.kt", [
 ])
 resources = root / "app/src/main/res/values/strings.xml"
 edit(resources, [('</resources>', '    <string name="tab_shorts">Shorts</string>\n</resources>')])
-edit(root / "app/build.gradle.kts", [('versionCode = 19', 'versionCode = 26'), ('versionName = "1.4.4-yuuz.1"', 'versionName = "1.4.4-yuuz.8"')])
+edit(root / "app/build.gradle.kts", [('versionCode = 19', 'versionCode = 27'), ('versionName = "1.4.4-yuuz.1"', 'versionName = "1.4.4-yuuz.9"')])
 edit(src / "domain/model/StreamBundle.kt", [
     ('val extractedAt: Long = System.currentTimeMillis()', 'val extractedAt: Long = System.currentTimeMillis(),\n    val ageLimit: Int = -1'),
 ])
@@ -46,6 +46,11 @@ edit(src / "data/repository/SearchRepositoryImpl.kt", [
 ])
 edit(src / "data/local/PreferencesManager.kt", [
     ('preferences[PIP_ENABLED] ?: false', 'preferences[PIP_ENABLED] ?: true'),
+])
+edit(src / "ui/screens/player/PlayerViewModel.kt", [
+    ('if (!playbackManager.isPlaying.value && playbackManager.player.playWhenReady) playbackManager.resume()', 'if (!playbackManager.player.playWhenReady) playbackManager.resume()'),
+    ('if (!isSameVideo || playbackManager.player.playbackState == Player.STATE_IDLE) {\n                        playbackManager.play(videoId, bundle, it, resumePos)\n                    }', 'if (!isSameVideo || playbackManager.player.playbackState == Player.STATE_IDLE || playbackManager.player.playbackState == Player.STATE_ENDED) {\n                        playbackManager.play(videoId, bundle, it, resumePos)\n                    } else if (!playbackManager.player.playWhenReady) {\n                        playbackManager.resume()\n                    }'),
+    ('viewModelScope.launch { playbackManager.player.seekTo(getResumePosition(videoId)) }\n        }\n        _currentQuality.value = "Local', 'viewModelScope.launch { playbackManager.player.seekTo(getResumePosition(videoId)) }\n        } else if (!playbackManager.player.playWhenReady) {\n            playbackManager.resume()\n        }\n        _currentQuality.value = "Local'),
 ])
 shorts = src / "ui/screens/shorts/ShortsScreen.kt"
 shorts.parent.mkdir(parents=True, exist_ok=True)
@@ -660,4 +665,4 @@ private fun InlineShortPlayer(video: VideoItem, viewModel: ShortsViewModel, onSt
     }
 }
 ''', encoding="utf-8")
-print("YuuZTube native PiP Live player patch applied successfully.")
+print("YuuZTube tap-to-play video and Live patch applied successfully.")
