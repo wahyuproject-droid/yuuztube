@@ -31,7 +31,7 @@ edit(src / "ui/navigation/NavGraph.kt", [
 ])
 resources = root / "app/src/main/res/values/strings.xml"
 edit(resources, [('</resources>', '    <string name="tab_shorts">Shorts</string>\n</resources>')])
-edit(root / "app/build.gradle.kts", [('versionCode = 19', 'versionCode = 27'), ('versionName = "1.4.4-yuuz.1"', 'versionName = "1.4.4-yuuz.9"')])
+edit(root / "app/build.gradle.kts", [('versionCode = 19', 'versionCode = 28'), ('versionName = "1.4.4-yuuz.1"', 'versionName = "1.4.4-yuuz.10"')])
 edit(src / "domain/model/StreamBundle.kt", [
     ('val extractedAt: Long = System.currentTimeMillis()', 'val extractedAt: Long = System.currentTimeMillis(),\n    val ageLimit: Int = -1'),
 ])
@@ -69,6 +69,8 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -239,7 +241,7 @@ class ShortsViewModel @Inject constructor(
                 cursor = if (batch.next == next && batch.videos.isEmpty()) null else batch.next
                 _state.value = old.copy(videos = old.videos + batch.videos,
                     hasMore = cursor != null, loadingMore = false,
-                    message = if (batch.videos.isEmpty()) "No new Shorts in this batch." else null)
+                    message = if (batch.videos.isEmpty()) "Tidak ada video baru di batch ini." else null)
             } catch (e: TimeoutCancellationException) {
                 if (generation == token) _state.value = old.copy(loadingMore = false, message = "Connection timed out. Retry.")
             } catch (e: CancellationException) {
@@ -254,16 +256,17 @@ class ShortsViewModel @Inject constructor(
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
-fun ShortsScreen(viewModel: ShortsViewModel, onLiveClick: (VideoItem) -> Unit) {
+fun ShortsScreen(viewModel: ShortsViewModel) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var topic by rememberSaveable { mutableStateOf("") }
     var showSearch by rememberSaveable { mutableStateOf(false) }
     var autoplay by rememberSaveable { mutableStateOf(true) }
+    LaunchedEffect(Unit) { if (state.live) viewModel.search("", live = false) }
     Box(Modifier.fillMaxSize().background(Color.Black)
-        .statusBarsPadding().navigationBarsPadding().padding(bottom = 52.dp)) {
+        .statusBarsPadding().navigationBarsPadding().padding(bottom = 62.dp)) {
         when {
             state.loading -> CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
-            state.videos.isEmpty() -> Column(
+            state.live || state.videos.isEmpty() -> Column(
                 Modifier.align(Alignment.Center).padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -278,35 +281,35 @@ fun ShortsScreen(viewModel: ShortsViewModel, onLiveClick: (VideoItem) -> Unit) {
                 }
             }
             else -> key(state.generation) {
-                val pager = rememberPagerState(pageCount = { state.videos.size })
+                val shortVideos = state.videos.filterNot { it.isLive }
+                val pager = rememberPagerState(pageCount = { shortVideos.size })
                 var playingId by remember { mutableStateOf<String?>(null) }
                 LaunchedEffect(pager.currentPage, pager.isScrollInProgress, autoplay, showSearch) {
                     playingId = if (!pager.isScrollInProgress && autoplay && !showSearch && !state.live) {
-                        state.videos.getOrNull(pager.currentPage)?.id
+                        shortVideos.getOrNull(pager.currentPage)?.id
                     } else null
                 }
                 VerticalPager(
                     state = pager,
                     modifier = Modifier.fillMaxSize(),
-                    key = { state.videos[it].id },
+                    key = { shortVideos[it].id },
                     beyondViewportPageCount = 0
                 ) { page ->
-                    val video = state.videos[page]
+                    val video = shortVideos[page]
                     val active = page == pager.currentPage && !pager.isScrollInProgress && !showSearch
                     ShortPage(
                         video = video,
                         position = page + 1,
-                        total = state.videos.size,
+                        total = shortVideos.size,
                         active = active && playingId == video.id,
                         viewModel = viewModel,
-                        onLiveClick = onLiveClick,
                         onPlay = { if (active) playingId = video.id },
                         onStop = { if (playingId == video.id) playingId = null },
-                        loadMore = if (page == state.videos.lastIndex && state.hasMore) {
+                        loadMore = if (page == shortVideos.lastIndex && state.hasMore) {
                             { viewModel.loadMore() }
                         } else null,
                         loadingMore = state.loadingMore,
-                        moreMessage = if (page == state.videos.lastIndex) state.message else null
+                        moreMessage = if (page == shortVideos.lastIndex) state.message else null
                     )
                 }
             }
@@ -318,17 +321,14 @@ fun ShortsScreen(viewModel: ShortsViewModel, onLiveClick: (VideoItem) -> Unit) {
                 horizontalArrangement = Arrangement.SpaceBetween) {
                 Row(
                     Modifier.clip(RoundedCornerShape(30.dp))
-                        .background(Color.Black.copy(alpha = .65f))
-                        .border(1.dp, Color.White.copy(alpha = .16f), RoundedCornerShape(30.dp))
+                        .background(Brush.linearGradient(listOf(Color.White.copy(alpha = .22f), Color.Black.copy(alpha = .62f))))
+                        .border(1.dp, Color.White.copy(alpha = .34f), RoundedCornerShape(30.dp))
                         .padding(4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    FeedTab("Shorts", !state.live) {
-                        if (state.live) { topic = ""; showSearch = false; viewModel.search("", live = false) }
-                    }
-                    FeedTab("Live", state.live) {
-                        if (!state.live) { topic = ""; showSearch = false; viewModel.search("", live = true) }
-                    }
+                    Text("Shorts", color = Color.White, fontWeight = FontWeight.ExtraBold,
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (!state.live) TextButton(onClick = { autoplay = !autoplay }) {
@@ -357,34 +357,14 @@ fun ShortsScreen(viewModel: ShortsViewModel, onLiveClick: (VideoItem) -> Unit) {
     }
 }
 
-@Composable
-private fun FeedTab(label: String, selected: Boolean, onClick: () -> Unit) {
-    val bg by animateColorAsState(if (selected) Color.White else Color.Transparent,
-        animationSpec = tween(180), label = "feedTab")
-    val fg by animateColorAsState(if (selected) Color.Black else Color.White,
-        animationSpec = tween(180), label = "feedTabText")
-    Row(Modifier.clip(RoundedCornerShape(25.dp)).background(bg)
-        .clickable(onClick = onClick).padding(horizontal = 13.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-        if (label == "Live") Box(Modifier.size(7.dp).clip(CircleShape).background(Accent))
-        Text(label, color = fg, style = MaterialTheme.typography.labelLarge,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
-    }
-}
-
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 private fun ShortPage(
     video: VideoItem, position: Int, total: Int, active: Boolean,
-    viewModel: ShortsViewModel, onLiveClick: (VideoItem) -> Unit, onPlay: () -> Unit, onStop: () -> Unit,
+    viewModel: ShortsViewModel, onPlay: () -> Unit, onStop: () -> Unit,
     loadMore: (() -> Unit)?, loadingMore: Boolean, moreMessage: String?
 ) {
-    if (video.isLive) {
-        LiveWatchPage(video, viewModel, onLiveClick,
-            position, total, loadMore, loadingMore, moreMessage)
-        return
-    }
+    if (video.isLive) return
     val context = LocalContext.current
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         if (active) {
@@ -393,7 +373,7 @@ private fun ShortPage(
             ThumbnailImage(videoId = video.id, thumbnailUrl = video.thumbnailUrl,
                 contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
             Box(Modifier.fillMaxSize().clickable(onClick = onPlay), contentAlignment = Alignment.Center) {
-                Surface(color = Color.Black.copy(alpha = .65f), shape = RoundedCornerShape(48.dp)) {
+                Surface(color = Color.White.copy(alpha = .19f), shape = RoundedCornerShape(48.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .4f))) {
                     Icon(Icons.Default.PlayArrow, contentDescription = if (video.isLive) "Watch live" else "Play Short",
                         tint = Color.White, modifier = Modifier.padding(16.dp).size(40.dp))
                 }
@@ -438,7 +418,9 @@ private fun ShortPage(
                 }
             }
         }
-        Column(Modifier.align(Alignment.BottomEnd).padding(end = 10.dp, bottom = 22.dp),
+        Column(Modifier.align(Alignment.BottomEnd).padding(end = 10.dp, bottom = 22.dp)
+            .clip(RoundedCornerShape(26.dp)).background(Color.Black.copy(alpha = .45f))
+            .border(1.dp, Color.White.copy(alpha = .22f), RoundedCornerShape(26.dp)).padding(6.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
             IconButton(onClick = {
                 val intent = Intent(Intent.ACTION_SEND).apply {
@@ -454,86 +436,105 @@ private fun ShortPage(
     }
 }
 
-@androidx.annotation.OptIn(UnstableApi::class)
 @Composable
-private fun LiveWatchPage(
-    video: VideoItem, viewModel: ShortsViewModel,
-    onLiveClick: (VideoItem) -> Unit, position: Int, total: Int,
-    loadMore: (() -> Unit)?, loadingMore: Boolean, moreMessage: String?
-) {
+fun LiveFeedScreen(viewModel: ShortsViewModel, onLiveClick: (VideoItem) -> Unit) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    var opening by remember(video.id) { mutableStateOf(false) }
-    var openError by remember(video.id) { mutableStateOf<String?>(null) }
-    val openLive: () -> Unit = {
-        if (!opening) {
-            opening = true
+    var topic by rememberSaveable { mutableStateOf("") }
+    var openingId by remember { mutableStateOf<String?>(null) }
+    var openError by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) { if (!state.live) viewModel.search("", live = true) }
+    val liveVideos = if (state.live) state.videos.filter { it.isLive } else emptyList()
+    val openLive: (VideoItem) -> Unit = { video ->
+        if (openingId == null) {
+            openingId = video.id
             openError = null
             scope.launch {
                 try {
                     val bundle = viewModel.resolve(video)
                     when {
-                        bundle.ageLimit != 0 -> openError = "Video restricted or age rating unavailable."
-                        !bundle.isLive || bundle.isUpcoming -> openError = "Broadcast is no longer available."
+                        bundle.ageLimit != 0 -> openError = "Video dibatasi atau rating usia tidak tersedia."
+                        !bundle.isLive || bundle.isUpcoming -> openError = "Siaran belum mulai atau sudah berakhir."
                         else -> onLiveClick(video)
                     }
-                } catch (e: TimeoutCancellationException) {
-                    openError = "Connection timed out. Try again."
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    openError = "Could not open live. Try again."
-                } finally {
-                    opening = false
-                }
+                } catch (e: TimeoutCancellationException) { openError = "Koneksi timeout. Coba lagi." }
+                catch (e: CancellationException) { throw e }
+                catch (e: Exception) { openError = "Live tidak bisa dibuka. Coba lagi." }
+                finally { openingId = null }
             }
         }
     }
-    Column(Modifier.fillMaxSize().background(Color.Black).padding(top = 72.dp)) {
-        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
-            ThumbnailImage(videoId = video.id, thumbnailUrl = video.thumbnailUrl,
-                modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-            Box(Modifier.fillMaxSize().clickable(enabled = !opening, onClick = openLive),
-                contentAlignment = Alignment.Center) {
-                Surface(color = Color.Black.copy(alpha = .68f), shape = CircleShape) {
-                    if (opening) CircularProgressIndicator(Modifier.padding(15.dp).size(32.dp), color = Accent)
-                    else Icon(Icons.Default.PlayArrow, contentDescription = "Watch live", tint = Color.White,
-                        modifier = Modifier.padding(16.dp).size(38.dp))
+    val scheme = MaterialTheme.colorScheme
+    LazyColumn(
+        Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(scheme.surfaceContainer, scheme.background, scheme.background))),
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 90.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
+    ) {
+        item {
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp))
+                .background(Brush.linearGradient(listOf(scheme.primary.copy(alpha = .14f), scheme.surfaceContainer)))
+                .border(1.dp, scheme.outlineVariant.copy(alpha = .7f), RoundedCornerShape(26.dp)).padding(18.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(10.dp).clip(CircleShape).background(Accent))
+                    Spacer(Modifier.width(9.dp))
+                    Text("Live sekarang", style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.ExtraBold, color = scheme.onSurface)
+                }
+                Text("Temukan siaran langsung favoritmu", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+                Spacer(Modifier.height(14.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = topic, onValueChange = { topic = it.take(100) },
+                        singleLine = true, label = { Text("Cari live") }, shape = RoundedCornerShape(22.dp),
+                        modifier = Modifier.weight(1f))
+                    FilledIconButton(onClick = { openError = null; viewModel.search(topic, live = true) }, enabled = openingId == null) {
+                        Icon(Icons.Default.Search, contentDescription = "Cari live")
+                    }
                 }
             }
-            Surface(Modifier.align(Alignment.BottomStart).padding(10.dp),
-                color = Accent, shape = RoundedCornerShape(6.dp)) {
-                Text("LIVE", color = Color.White, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp))
+        }
+        if (openError != null) item { Text(openError ?: "", color = scheme.error, modifier = Modifier.padding(horizontal = 6.dp)) }
+        if (state.loading || !state.live) item {
+            Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Accent) }
+        }
+        items(liveVideos, key = { it.id }) { video ->
+            val shape = RoundedCornerShape(24.dp)
+            Column(Modifier.fillMaxWidth().clip(shape)
+                .background(Brush.linearGradient(listOf(scheme.surfaceContainerHigh, scheme.surfaceContainer)))
+                .border(1.dp, scheme.outlineVariant.copy(alpha = .65f), shape)
+                .clickable(enabled = openingId == null) { openLive(video) }) {
+                Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
+                    ThumbnailImage(videoId = video.id, thumbnailUrl = video.thumbnailUrl,
+                        modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    Surface(Modifier.align(Alignment.BottomEnd).padding(10.dp),
+                        color = Accent, shape = RoundedCornerShape(8.dp)) {
+                        Text("LIVE", color = Color.White, fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+                    }
+                    if (openingId == video.id) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .55f)),
+                        contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Color.White) }
+                }
+                Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(40.dp).clip(CircleShape).background(scheme.primaryContainer), contentAlignment = Alignment.Center) {
+                        Text(video.uploaderName.take(1).uppercase(), fontWeight = FontWeight.Bold, color = scheme.onPrimaryContainer)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(video.title, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = scheme.onSurface)
+                        Text(video.uploaderName, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                    }
+                }
             }
         }
-        Box(Modifier.fillMaxWidth().height(2.dp).background(Accent))
-        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp)) {
-            Text(video.title, color = Color.White, fontWeight = FontWeight.Bold,
-                style = MaterialTheme.typography.titleLarge)
-            Spacer(Modifier.height(9.dp))
-            Text(video.uploaderName, color = Color(0xFFB5B5BC),
-                style = MaterialTheme.typography.bodyMedium)
-            Spacer(Modifier.height(18.dp))
-            Button(onClick = openLive, enabled = !opening,
-                colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Color.White),
-                modifier = Modifier.fillMaxWidth()) {
-                Text(if (opening) "Connecting…" else "Watch live")
+        if (state.live && !state.loading) item {
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                if (state.message != null) Text(state.message ?: "", color = scheme.onSurfaceVariant)
+                if (state.loadingMore) CircularProgressIndicator(color = Accent)
+                else if (state.hasMore) OutlinedButton(onClick = { viewModel.loadMore() }) { Text("Muat lainnya") }
+                if (liveVideos.isEmpty()) TextButton(onClick = { viewModel.search(topic, live = true) }) { Text("Coba lagi") }
             }
-            Spacer(Modifier.height(10.dp))
-            Text("Picture-in-picture is available on supported Android devices. Open the live player and press Home.",
-                color = Color(0xFFA6A6AE), style = MaterialTheme.typography.bodySmall)
-            if (openError != null) Text(openError ?: "", color = Color.White,
-                modifier = Modifier.padding(top = 10.dp))
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Text("$position / $total", color = Color(0xFFA6A6AE), modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.labelSmall)
-            if (loadingMore) CircularProgressIndicator(Modifier.size(20.dp), color = Accent)
-            else if (loadMore != null) TextButton(onClick = loadMore) { Text("Muat lainnya", color = Color.White) }
-        }
-        if (moreMessage != null) Text(moreMessage, color = Color(0xFFB5B5BC),
-            modifier = Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelSmall)
     }
 }
 
@@ -666,3 +667,17 @@ private fun InlineShortPlayer(video: VideoItem, viewModel: ShortsViewModel, onSt
 }
 ''', encoding="utf-8")
 print("YuuZTube tap-to-play video and Live patch applied successfully.")
+
+# V10 UI, attribution, and playback refinements
+edit(src / "ui/navigation/Destinations.kt", [["        is Shorts -> \"Shorts\"","        is Shorts -> \"Shorts\"\n        is Live -> \"Live\""],["    @Serializable data object Subscriptions : Destination {","    @Serializable data object Live : Destination {\n        override val isTopLevel: Boolean get() = true\n    }\n    @Serializable data object Subscriptions : Destination {"],["        route.contains(\"Shorts\") -> Destination.Shorts","        route.contains(\"Shorts\") -> Destination.Shorts\n        route.contains(\"Live\") -> Destination.Live"]])
+edit(src / "MainActivity.kt", [["        Triple(Destination.Shorts, Icons.Default.PlayArrow, stringResource(R.string.tab_shorts)),","        Triple(Destination.Shorts, Icons.Default.PlayArrow, stringResource(R.string.tab_shorts)),\n        Triple(Destination.Live, Icons.Default.LiveTv, stringResource(R.string.tab_live)),"],["val BOTTOM_BAR_HEIGHT = 52.dp","val BOTTOM_BAR_HEIGHT = 62.dp"],["modifier = Modifier.fillMaxWidth(),\n                                    shape = androidx.compose.ui.graphics.RectangleShape,\n                                    tonalElevation = 3.dp,\n                                    shadowElevation = 0.dp,\n                                    border = null,\n                                    containerColor = MaterialTheme.colorScheme.surface","modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),\n                                    shape = RoundedCornerShape(30.dp),\n                                    tonalElevation = 0.dp,\n                                    shadowElevation = 5.dp,\n                                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = .18f)),\n                                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = .92f)"],["tonalElevation = 3.dp,\n                                    border = null,\n                                    containerColor = MaterialTheme.colorScheme.surface","tonalElevation = 0.dp,\n                                    border = androidx.compose.foundation.BorderStroke(0.5.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = .15f)),\n                                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = .92f)"],["style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp)","style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp)"],["indicatorColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)","indicatorColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)"]])
+edit(src / "ui/navigation/NavGraph.kt", [["import com.arslandaim.playtube.ui.screens.shorts.ShortsScreen","import com.arslandaim.playtube.ui.screens.shorts.LiveFeedScreen\nimport com.arslandaim.playtube.ui.screens.shorts.ShortsScreen"],["            ShortsScreen(viewModel = viewModel, onLiveClick = { video -> playerViewModel.loadVideo(video) })","            ShortsScreen(viewModel = viewModel)"],["        composable<Destination.Subscriptions> {","        composable<Destination.Live> {\n            val viewModel: ShortsViewModel = hiltViewModel()\n            LiveFeedScreen(viewModel = viewModel, onLiveClick = { video -> playerViewModel.loadVideo(video) })\n        }\n        composable<Destination.Subscriptions> {"]])
+edit(resources, [["    <string name=\"tab_shorts\">Shorts</string>","    <string name=\"tab_shorts\">Shorts</string>\n    <string name=\"tab_live\">Live</string>"],["<string name=\"yuuz_credit_title\">Credit</string>","<string name=\"yuuz_credit_title\">YuuZStudio • Credit</string>"],["<string name=\"yuuz_license_title\">License</string>","<string name=\"yuuz_license_title\">Lisensi YuuZTube</string>"],["<string name=\"yuuz_license_body\">Original copyright and license notices are preserved. GPL-covered code remains under the GPL. Corresponding source must be provided when required by the license.</string>","<string name=\"yuuz_license_body\">Modifikasi YuuZTube © 2026 YuuZGilakPrompt. Kode berlisensi GNU GPL-3.0-or-later; atribusi dan hak cipta PlayTube beserta kontributor tetap berlaku. Source edisi YuuZTube tersedia di repositori YuuZTube.</string>"]])
+edit(src / "ui/screens/settings/SettingsScreen.kt", [["                    ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {\n                        SettingsItem(title = stringResource(R.string.yuuz_original_title),\n                            subtitle = stringResource(R.string.yuuz_original_subtitle), icon = Icons.Default.Code,\n                            onClick = { openLink(\"https://github.com/arslandaim-hub/PlayTube\") },\n                            trailingIcon = Icons.AutoMirrored.Filled.OpenInNew)\n                    }","                    YuuZInfoCard(Icons.Default.Code, \"YuuZTube Source\",\n                        \"Kode sumber edisi YuuZTube · GPL-3.0-or-later\", null,\n                        \"Buka source YuuZTube\", { openLink(\"https://github.com/wahyuproject-droid/yuuztube\") })"]])
+edit(src / "utils/VideoUtils.kt", [["        if (item.isShortFormContent) return true","        if (item.streamType == org.schabi.newpipe.extractor.stream.StreamType.LIVE_STREAM) return false\n        if (item.isShortFormContent) return true"],["        if (video.isShort) return true","        if (video.isLive) return false\n        if (video.isShort) return true"]])
+edit(src / "data/repository/SearchRepositoryImpl.kt", [["            isShort = isShort,","            isShort = isShort && item.streamType != org.schabi.newpipe.extractor.stream.StreamType.LIVE_STREAM,"]])
+edit(src / "ui/screens/player/PlayerViewModel.kt", [["            if (!playbackManager.player.playWhenReady) playbackManager.resume()\n            return","            if (playbackManager.player.playbackState == Player.STATE_ENDED) {\n                if (video.isLive) playbackManager.player.seekToDefaultPosition() else playbackManager.player.seekTo(0L)\n            }\n            if (playbackManager.player.playbackState == Player.STATE_IDLE) playbackManager.player.prepare()\n            if (!playbackManager.player.playWhenReady || !playbackManager.isPlaying.value) playbackManager.resume()\n            return"]])
+edit(src / "ui/screens/player/PlaybackManager.kt", [["            if (pauseDuration > 60_000L) {","            if (currentBundle?.isLive == true) {\n                player.seekToDefaultPosition()\n            } else if (pauseDuration > 60_000L) {"]])
+edit(src / "ui/components/GlassSurface.kt", [["width = 0.5.dp,","width = 0.8.dp,"],["MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f)","MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)"]])
+edit(src / "ui/components/main/PlayTubeTopAppBar.kt", [[".clip(RoundedCornerShape(9.dp))",".clip(RoundedCornerShape(12.dp))"]])
+print('YuuZTube V10 Liquid Glass overlay applied.')

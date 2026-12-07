@@ -19,6 +19,8 @@ permissions:
 
 jobs:
   build:
+    permissions:
+      contents: write
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
@@ -153,4 +155,20 @@ jobs:
           path: apk-output/
           if-no-files-found: error
           retention-days: 30
-          
+
+      - name: Publish verified YuuZTube V10 APK
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          grep -q "versionName='1.4.4-yuuz.10'" "$RUNNER_TEMP/yuuz-badging.txt"
+          grep -q "versionCode='28'" "$RUNNER_TEMP/yuuz-badging.txt"
+          cd "$GITHUB_WORKSPACE/apk-output"
+          sha256sum -c SHA256SUMS.txt
+          tag="yuuztube-v1.4.4-yuuz.10"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists; leaving assets unchanged."
+            exit 0
+          fi
+          gh release create "$tag" YuuZTube.apk SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "YuuZTube V10 Liquid Glass (Build 28)" --prerelease --notes "Tap-to-play video and Live, dedicated Live feed, Shorts-only pager, liquid-glass navigation and YuuZStudio credits. Original PlayTube copyright and GPL-3.0-or-later retained; corresponding source is available in this tagged repository. Device playback testing pending; signing compatibility depends on the configured key."
